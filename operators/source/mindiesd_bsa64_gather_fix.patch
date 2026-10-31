@@ -1,0 +1,29 @@
+diff --git a/attention/block_sparse_attention/op_host/block_sparse_attention_tiling.cpp b/attention/block_sparse_attention/op_host/block_sparse_attention_tiling.cpp
+index 70b70d660..1bf38823e 100644
+--- a/attention/block_sparse_attention/op_host/block_sparse_attention_tiling.cpp
++++ b/attention/block_sparse_attention/op_host/block_sparse_attention_tiling.cpp
+@@ -726,7 +726,7 @@ ge::graphStatus BSATiling::ParseSparsePattern(gert::TilingContext *bsaContext)
+             blockShapeY_ = blockShapeList[1];
+         }
+     }
+-    const int64_t defaultShape = (socVer_ == SOC_VER_950_CODE) ? MIN_BLOCK_ALIGN : DEFAULT_BLOCK_SHAPE;
++    const int64_t defaultShape = MIN_BLOCK_ALIGN;
+     if (CheckSparsePattern(bsaContext, defaultShape) != ge::GRAPH_SUCCESS) {
+         return ge::GRAPH_FAILED;
+     }
+diff --git a/attention/block_sparse_attention/op_kernel/attn_infra/gemm/block/bsa_block_mmad_qk.hpp b/attention/block_sparse_attention/op_kernel/attn_infra/gemm/block/bsa_block_mmad_qk.hpp
+index 5231d163b..80ef0947f 100644
+--- a/attention/block_sparse_attention/op_kernel/attn_infra/gemm/block/bsa_block_mmad_qk.hpp
++++ b/attention/block_sparse_attention/op_kernel/attn_infra/gemm/block/bsa_block_mmad_qk.hpp
+@@ -182,8 +182,9 @@ public:
+ 
+                 auto layoutBTile = layoutB.GetTileLayout(MakeCoord(kActual, actualYSize));
+ 
+-                copyGmToL1B(l1BTensor[l1KvPingPongFlag][processSize], gB[offsetInKV * strideKV], layoutBInL1,
+-                            layoutBTile);
++                MatrixCoord l1BTileCoord{0, processSize};
++                auto l1BTile = l1BTensor[l1KvPingPongFlag][layoutBInL1.GetOffset(l1BTileCoord)];
++                copyGmToL1B(l1BTile, gB[offsetInKV * strideKV], layoutBInL1, layoutBTile);
+ 
+                 processSize += actualYSize;
+                 currentYoffset += actualYSize;
