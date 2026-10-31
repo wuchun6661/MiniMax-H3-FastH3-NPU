@@ -1,0 +1,21 @@
+diff --git a/attention/block_sparse_attention/op_kernel/block_sparse_attention_kernel_regular_arch22.h b/attention/block_sparse_attention/op_kernel/block_sparse_attention_kernel_regular_arch22.h
+index cd2338d67..26f10a55b 100644
+--- a/attention/block_sparse_attention/op_kernel/block_sparse_attention_kernel_regular_arch22.h
++++ b/attention/block_sparse_attention/op_kernel/block_sparse_attention_kernel_regular_arch22.h
+@@ -479,12 +479,13 @@ public:
+                 curTotalQBlockNum += qHeads * curQXBlockNum;
+             }
+ 
+-            // Q task splitting按照[qNBlockNum, qHead]
++            // Enumerate heads first so cyclic core assignment does not alias
++            // per-head sparse-density differences into persistent core skew.
+             uint32_t taskIdxCurBatch = taskIdx - preTotalTaskNum;
+-            uint32_t qSBlockIdx = taskIdxCurBatch / curQNBlockNum;
++            uint32_t qNBlockIdx = taskIdxCurBatch / curQSBlockNum;
++            uint32_t qSBlockIdx = taskIdxCurBatch - qNBlockIdx * curQSBlockNum;
+             uint32_t qXIdx = qSBlockIdx / qBlockInX;
+             uint32_t qXInnerIdx = qSBlockIdx - qXIdx * qBlockInX;
+-            uint32_t qNBlockIdx = taskIdxCurBatch - qSBlockIdx * curQNBlockNum;
+             uint32_t qNBlockIdxCurGroup = qNBlockIdx % qNBlockNumPerGroup;
+             uint32_t xBlockNum = qSeqlen / qBlockX;
+             uint32_t xTailNum = qSeqlen - xBlockNum * qBlockX;
