@@ -10,7 +10,7 @@ tags:
   - vLLM-Omni
 hardware: NPU
 ---
-# MiniMax-H3-FastH3-NPU on Ascend NPU — 部署指导
+# MiniMax-H3-FastH3 on Ascend NPU — 部署指导
 
 ## 1. 背景说明
 
