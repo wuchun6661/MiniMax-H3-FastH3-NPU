@@ -76,8 +76,8 @@ A3 单卡 64 GiB HBM（8 卡配置）；A2 以实际设备为准。显存不足�
 
 | 平台 | 镜像 |
 |---|---|
-| A3 | `quay.io/ascend/vllm-omni:v0.28.0-a3` |
-| A2 | `quay.io/ascend/vllm-omni:v0.28.0` |
+| A3 | `quay.io/ascend/vllm-omni:v0.32.0-a3` |
+| A2 | `quay.io/ascend/vllm-omni:v0.32.0` |
 
 镜像自带 CANN、torch/torch_npu、transformers、diffusers、numpy 与 MindIE-SD。vLLM-Omni 源码树位于
 镜像内 `/vllm-workspace/vllm-omni`，**不要用宿主机目录覆盖**。
@@ -110,8 +110,8 @@ fasth3-bundle/                  # 宿主机目录，整体挂载进容器
 │   └── ref2va/reference_video.mp4
 │       ref2va/reference_audio.mp3
 │       ref2va/prompt.txt
-└── MiniMax-H3-FastH3-NPU/            # 本交付包（即本 README 所在目录）
-    ├── README.md/
+└── fasth3-delivery/            # 本交付包（即本 README 所在目录）
+    ├── README.md
     ├── patches/
     ├── tools/
     └── operators/
@@ -130,19 +130,28 @@ export DELIVER=${FASTH3_ROOT}/fasth3-delivery
 
 > 本节命令均在容器内执行（先完成第 3 节创建容器）。
 
-补丁直接应用到镜像自带的 vLLM-Omni v0.28.0 源码树，不切换 commit、不 fetch/reset：
+补丁直接应用到镜像自带的 vLLM-Omni v0.32.0 源码树，不切换 commit、不 fetch/reset：
 
 | 项目 | 值 |
 |---|---|
-| patch 文件 | `patches/vllm-omni-final-vs-v0.28.0.patch` |
-| 容器内路径 | `${DELIVER}/patches/vllm-omni-final-vs-v0.28.0.patch` |
+| patch 压缩包 | `patches/vllm-omni-final-vs-v0.32.0.patch.tar.gz` |
+| 容器内路径 | `${DELIVER}/patches/vllm-omni-final-vs-v0.32.0.patch.tar.gz` |
+| 解压目录 | `/tmp/fasth3-patch` |
+| 解压后文件 | `/tmp/fasth3-patch/vllm-omni-final-vs-v0.32.0.patch` |
 | 目标源码树 | `/vllm-workspace/vllm-omni` |
-| sha256 | `c701d6537c3826c1d81a2801a765caf3e834ea75241cf5f1aa9a8005229fade6` |
+| 压缩包 sha256 | `1c91a5106e6103e4345f3aac15cd00815e131fa424808956eb674f06a0f7d0be` |
+| 解压后 patch sha256 | `2abddedeee7099379570951ebd49ed72af1961f5e5bab5dc4d5bf20439ac484f` |
 
 ```bash
 cd /vllm-workspace/vllm-omni
-export PATCH="${DELIVER}/patches/vllm-omni-final-vs-v0.28.0.patch"
+export PATCH_TAR="${DELIVER}/patches/vllm-omni-final-vs-v0.32.0.patch.tar.gz"
+export PATCH_DIR="/tmp/fasth3-patch"
+export PATCH="${PATCH_DIR}/vllm-omni-final-vs-v0.32.0.patch"
 
+sha256sum "${PATCH_TAR}"
+tar -tzf "${PATCH_TAR}"
+rm -rf "${PATCH_DIR}" && mkdir -p "${PATCH_DIR}"
+tar -xzf "${PATCH_TAR}" -C "${PATCH_DIR}"
 sha256sum "${PATCH}"
 git apply --check "${PATCH}"
 git apply "${PATCH}"
@@ -150,11 +159,13 @@ git apply "${PATCH}"
 # 可选：记录应用结果
 git config user.name "fasth3" 2>/dev/null || true
 git config user.email "fasth3@example.com" 2>/dev/null || true
-git add -A && git commit -m "Apply v0.28.0 -> final patch"
+git add -A && git commit -m "Apply v0.32.0 -> final patch"
 git log --format="%H %s" -1
 ```
 
-> 该 patch 以镜像自带 v0.28.0 为基线。若 `git apply --check` 失败，先确认没有额外改过源码树；
+> patch 使用 tar.gz 压缩以绕过上传大小限制，解压后的内容与原 patch 完全一致。
+
+> 该 patch 以镜像自带 v0.32.0 为基线。若 `git apply --check` 失败，先确认没有额外改过源码树；
 > 不要执行 `git reset --hard` 到其他 commit，否则可能与补丁上下文不匹配。
 
 ### 2.6 BSA 算子安装（A2 / A3）
@@ -234,7 +245,7 @@ bash prebuilt_A3_head64/uninstall_custom_bsa_e2e.sh
 ```bash
 # 在 fasth3-bundle 的父目录执行
 export FASTH3_BUNDLE=$PWD/fasth3-bundle
-export IMAGE=quay.io/ascend/vllm-omni:v0.28.0-a3   # A2 改为 quay.io/ascend/vllm-omni:v0.28.0
+export IMAGE=quay.io/ascend/vllm-omni:v0.32.0-a3   # A2 改为 quay.io/ascend/vllm-omni:v0.32.0
 
 docker run -itd --name fasth3 \
   --ipc=host --shm-size=64g --privileged \
@@ -765,7 +776,38 @@ curl -o output.mp4 "${BASE_URL}/v1/videos/<VIDEO_ID>/content"
 
 ---
 
-## 附录 A：工具脚本
+## 附录 A：性能参考表
+
+> 测试平台：**A3 8 卡（NPU 0-7）**；分辨率 1344×768；权重 **BF16**。
+> 表中仅列 **E2E 总耗时**，单位为秒（s），保留两位小数；int8 数据不在本文展示。
+> 5s / 10s / 15s 分别对应请求 124 / 241 / 360 帧，实际输出 124 / 243 / 362 帧。
+> 数据源：`Minimax-H3性能基线.xlsx`。
+
+### A.1 T2VA
+
+| 模型 | 5s / 124 帧 | 10s / 241 帧 | 15s / 360 帧 |
+|---|:---:|:---:|:---:|
+| Dense（4-step） | 15.79 | 40.86 | 78.10 |
+| VSA V1（4-step，sparsity 0.9） | 12.31 | 23.18 | 37.01 |
+| VSA V2（8-step，sparsity 0.8） | 21.84 | 44.64 | 76.29 |
+
+### A.2 FL2VA
+
+| 模型 | 5s / 124 帧 | 10s / 241 帧 | 15s / 360 帧 |
+|---|:---:|:---:|:---:|
+| Dense（4-step） | 22.00 | 46.17 | 83.72 |
+| VSA V1（4-step，sparsity 0.9） | 18.85 | 29.71 | 43.86 |
+| VSA V2（8-step，sparsity 0.8） | 29.86 | 54.31 | 87.18 |
+
+### A.3 Ref2VA（仅 Omni）
+
+| 模型 | 5s / 124 帧 | 10s / 241 帧 | 15s / 360 帧 |
+|---|:---:|:---:|:---:|
+| Omni 8-Step-V1（8-step） | 97.80 | 161.00 | 217.64 |
+
+---
+
+## 附录 B：工具脚本
 
 | 脚本 | 用途 | 用法 |
 |---|---|---|
