@@ -53,7 +53,7 @@ GPU 原始 VSA 使用 Triton + Tensor Core 的 per-head/per-query 64-block 稀�
 | 服务框架 | vLLM-Omni (`vllm serve --omni`)，OpenAI 兼容 Video API |
 | 模型形态 | 预融合/转换后的 HF 目录（DLO 必需，制备见第 4 节） |
 | 并行策略 | `--num-gpus N --usp N --ring 1 --text-encoder-tp-size N`（N = 卡数） |
-| VAE | `--vae-parallel-mode tile --vae-use-tiling --vae-patch-parallel-size N` |
+| VAE | `--vae-parallel-mode tile --vae-use-tiling --vae-patch-parallel-size N`；video decoder 走官方 VAE fast/uint8，audio VAE tile 默认开启 |
 | 默认端口 | 9098 |
 
 ---
@@ -103,7 +103,7 @@ fasth3-bundle/                  # 宿主机目录，整体挂载进容器
 │   ├── fasth3-lora/            # VSA/Dense 4-step adapter
 │   ├── FastVideo-FastH3-8-Step-V2/
 │   ├── FastVideo-FastH3-Omni-8-Step-V1/
-│   ├── light-vae/              # MINIMAX_H3_LIGHT_VAE 指向含 config.json 的目录
+│   ├── light-vae/              # LIGHT_VAE_DIR / vae_path 指向含 config.json 的目录
 │   └── FastH3-*-Fused/         # 第 4 节生成的融合产物
 ├── assets/                     # 调用素材
 │   ├── fl2va/keyframe.png
@@ -139,8 +139,8 @@ export DELIVER=${FASTH3_ROOT}/fasth3-delivery
 | 解压目录 | `/tmp/fasth3-patch` |
 | 解压后文件 | `/tmp/fasth3-patch/vllm-omni-final-vs-v0.32.0.patch` |
 | 目标源码树 | `/vllm-workspace/vllm-omni` |
-| 压缩包 sha256 | `1c91a5106e6103e4345f3aac15cd00815e131fa424808956eb674f06a0f7d0be` |
-| 解压后 patch sha256 | `2abddedeee7099379570951ebd49ed72af1961f5e5bab5dc4d5bf20439ac484f` |
+| 压缩包 sha256 | `8d5fb7d5d9a3e2e4c128700c687bfabe06176b6ed4a3a0aa284e32fab895e926` |
+| 解压后 patch sha256 | `338332d27d94836a6b2ebde52910c5a681120c9673cd5023799595632798f654` |
 
 ```bash
 cd /vllm-workspace/vllm-omni
@@ -164,6 +164,8 @@ git log --format="%H %s" -1
 ```
 
 > patch 使用 tar.gz 压缩以绕过上传大小限制，解压后的内容与原 patch 完全一致。
+>
+> 本 patch 在 v0.32.0 基线上加入 **VSA int8/哨兵零行 tiling、audio VAE tile、官方 VAE fast/uint8 流式解码**。
 
 > 该 patch 以镜像自带 v0.32.0 为基线。若 `git apply --check` 失败，先确认没有额外改过源码树；
 > 不要执行 `git reset --hard` 到其他 commit，否则可能与补丁上下文不匹配。
@@ -312,8 +314,8 @@ hf download FastVideo/FastVideo-FastH3-Omni-8-Step-V1 \
 hf download stdstu123/LynnReal-Onmi-light-vae \
   --local-dir "${MODELS}/light-vae"
 
-export MINIMAX_H3_LIGHT_VAE=$(dirname "$(find "${MODELS}/light-vae" -name config.json -print -quit)")
-echo "MINIMAX_H3_LIGHT_VAE=${MINIMAX_H3_LIGHT_VAE}"
+export LIGHT_VAE_DIR=$(dirname "$(find "${MODELS}/light-vae" -name config.json -print -quit)")
+echo "LIGHT_VAE_DIR=${LIGHT_VAE_DIR}"
 ```
 
 > `FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA` 是受限仓库，需 `hf auth login` 且账号有权限。
@@ -500,9 +502,14 @@ export HCCL_OP_EXPANSION_MODE=AIV
 export HCCL_NPU_SOCKET_PORT_RANGE=22000-22999
 export HCCL_EXEC_TIMEOUT=3600
 export HCCL_CONNECT_TIMEOUT=600
-if [ -z "${MINIMAX_H3_LIGHT_VAE:-}" ]; then
-  export MINIMAX_H3_LIGHT_VAE=$(dirname "$(find "${MODELS}/light-vae" -name config.json -print -quit)")
+if [ -z "${LIGHT_VAE_DIR:-}" ]; then
+  export LIGHT_VAE_DIR=$(dirname "$(find "${MODELS}/light-vae" -name config.json -print -quit)")
 fi
+export VAE_FAST_CONFIG=$(printf '{"vae_path":"%s","vae_strategy":"fast","vae_dtype":"fp16"}' "${LIGHT_VAE_DIR}")
+export MINIMAX_H3_AUDIO_VAE_TILE=1
+export MINIMAX_H3_AUDIO_VAE_TILE_HALO=32
+# 本版改走官方 VAE fast 路径；不要再 export MINIMAX_H3_LIGHT_VAE
+unset MINIMAX_H3_LIGHT_VAE
 ```
 
 `FASTVIDEO_BSA_BLOCK_SIZE` 在启动 VSA 模型前设置，必须与 2.6 安装的包一致：
@@ -529,6 +536,7 @@ vllm serve "${MODELS}/FastH3-Dense-Fused/FL2VA" \
   --vae-parallel-mode tile --vae-use-tiling --vae-patch-parallel-size 8 \
   --diffusion-attention-backend FLASH_ATTN \
   --vae-encode-parallel-size 8 \
+  --additional-config "${VAE_FAST_CONFIG}" \
   --enable-diffusion-pipeline-profiler
 ```
 
@@ -547,6 +555,7 @@ vllm serve "${MODELS}/FastH3-VSA-Fused/FL2VA" \
   --diffusion-attention-backend FASTVIDEO_VSA \
   --fastvideo-vsa-sparsity 0.9 \
   --vae-encode-parallel-size 8 \
+  --additional-config "${VAE_FAST_CONFIG}" \
   --enable-diffusion-pipeline-profiler
 ```
 
@@ -565,6 +574,7 @@ vllm serve "${MODELS}/FastH3-8-StepV2-Fused/FL2VA" \
   --diffusion-attention-backend FASTVIDEO_VSA \
   --fastvideo-vsa-sparsity 0.8 \
   --vae-encode-parallel-size 8 \
+  --additional-config "${VAE_FAST_CONFIG}" \
   --enable-diffusion-pipeline-profiler
 ```
 
@@ -583,6 +593,7 @@ vllm serve "${MODELS}/FastH3-Omni-8-Step-Fused/Ref2VA" \
   --diffusion-attention-backend FASTVIDEO_VSA \
   --fastvideo-vsa-sparsity 0.9 \
   --vae-encode-parallel-size 8 \
+  --additional-config "${VAE_FAST_CONFIG}" \
   --enable-diffusion-pipeline-profiler
 ```
 
